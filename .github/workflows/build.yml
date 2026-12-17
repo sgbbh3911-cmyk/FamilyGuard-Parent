@@ -4,8 +4,7 @@ name: Build FamilyGuard Parent APK
 on:
   workflow_dispatch:
   push:
-    branches:
-      - main
+    branches: [main]
 
 permissions:
   contents: read
@@ -15,7 +14,7 @@ jobs:
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout repository
+      - name: Checkout
         uses: actions/checkout@v4
 
       - name: Setup Java
@@ -24,17 +23,33 @@ jobs:
           distribution: temurin
           java-version: "17"
 
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "8.9"
+
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
 
       - name: Install Android SDK
         run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
 
+      - name: Prepare Firebase configuration
+        env:
+          FIREBASE_JSON: ${{ secrets.FIREBASE_PARENT_JSON }}
+        run: |
+          test -n "$FIREBASE_JSON" || {
+            echo "Secret FIREBASE_PARENT_JSON belum diisi."
+            exit 1
+          }
+          mkdir -p app
+          printf '%s' "$FIREBASE_JSON" > app/google-services.json
+          python3 -c "import json; json.load(open('app/google-services.json'))"
+
       - name: Create Android project
         run: |
           mkdir -p app/src/main/java/com/familyguard/parent
           mkdir -p app/src/main/res/values
-          mkdir -p output
 
           cat > settings.gradle <<'EOF'
           pluginManagement {
@@ -58,12 +73,14 @@ jobs:
           cat > build.gradle <<'EOF'
           plugins {
               id 'com.android.application' version '8.7.3' apply false
+              id 'com.google.gms.google-services' version '4.4.2' apply false
           }
           EOF
 
           cat > app/build.gradle <<'EOF'
           plugins {
               id 'com.android.application'
+              id 'com.google.gms.google-services'
           }
 
           android {
@@ -74,16 +91,40 @@ jobs:
                   applicationId 'com.familyguard.parent'
                   minSdk 23
                   targetSdk 28
-                  versionCode 1
-                  versionName '1.0'
+                  versionCode 2
+                  versionName '1.1'
+              }
+
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
               }
           }
+
+          dependencies {
+              implementation platform('com.google.firebase:firebase-bom:33.7.0')
+              implementation 'com.google.firebase:firebase-auth'
+              implementation 'com.google.firebase:firebase-firestore'
+          }
+          EOF
+
+          cat > app/src/main/res/values/styles.xml <<'EOF'
+          <resources>
+              <style name="AppTheme" parent="@android:style/Theme.Material.NoActionBar">
+                  <item name="android:fontFamily">sans</item>
+                  <item name="android:colorAccent">#53E6D0</item>
+                  <item name="android:statusBarColor">#08111F</item>
+                  <item name="android:navigationBarColor">#08111F</item>
+                  <item name="android:windowLightStatusBar">false</item>
+              </style>
+          </resources>
           EOF
 
           cat > app/src/main/AndroidManifest.xml <<'EOF'
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.INTERNET"/>
               <application
-                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:theme="@style/AppTheme"
                   android:label="FamilyGuard Parent"
                   android:usesCleartextTraffic="false">
                   <activity
@@ -101,159 +142,225 @@ jobs:
           cat > app/src/main/java/com/familyguard/parent/MainActivity.java <<'EOF'
           package com.familyguard.parent;
 
-          import android.app.Activity;
-          import android.os.Bundle;
+          import android.app.*;
+          import android.os.*;
           import android.graphics.Color;
           import android.graphics.Typeface;
           import android.view.Gravity;
           import android.widget.*;
           import android.graphics.drawable.GradientDrawable;
+          import com.google.firebase.auth.FirebaseAuth;
+          import com.google.firebase.firestore.FirebaseFirestore;
+          import java.util.HashMap;
+          import java.util.Map;
 
           public class MainActivity extends Activity {
+              FirebaseAuth auth;
+              FirebaseFirestore db;
               LinearLayout root;
+              EditText email, password;
+
+              int bg = Color.rgb(8,17,31);
+              int panel = Color.rgb(18,34,52);
+              int cyan = Color.rgb(83,230,208);
 
               int dp(int n) {
                   return (int)(n * getResources()
                       .getDisplayMetrics().density);
               }
 
-              GradientDrawable shape(int color, int radius) {
+              GradientDrawable shape(int color) {
                   GradientDrawable d = new GradientDrawable();
                   d.setColor(color);
-                  d.setCornerRadius(dp(radius));
+                  d.setCornerRadius(dp(16));
                   return d;
               }
 
-              TextView label(String value, int size, int color) {
+              TextView text(String s, int size, int color) {
                   TextView t = new TextView(this);
-                  t.setText(value);
+                  t.setText(s);
                   t.setTextSize(size);
                   t.setTextColor(color);
-                  t.setPadding(0, dp(7), 0, dp(7));
+                  t.setPadding(0,dp(7),0,dp(7));
                   return t;
               }
 
-              void button(String title, Runnable action) {
+              void base(String subtitle) {
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(bg);
+                  root = new LinearLayout(this);
+                  root.setOrientation(1);
+                  root.setPadding(dp(22),dp(24),dp(22),dp(24));
+                  scroll.addView(root);
+                  setContentView(scroll);
+
+                  TextView brand = text("FG   FAMILYGUARD",13,cyan);
+                  brand.setTypeface(null,Typeface.BOLD);
+                  root.addView(brand);
+                  TextView title = text(subtitle,28,Color.WHITE);
+                  title.setTypeface(null,Typeface.BOLD);
+                  root.addView(title);
+              }
+
+              EditText input(String hint, int type) {
+                  EditText e = new EditText(this);
+                  e.setSingleLine(true);
+                  e.setHint(hint);
+                  e.setTextColor(Color.WHITE);
+                  e.setHintTextColor(0xFF9BAFC3);
+                  e.setInputType(type);
+                  e.setPadding(dp(14),dp(10),dp(14),dp(10));
+                  e.setBackground(shape(panel));
+                  LinearLayout.LayoutParams p =
+                      new LinearLayout.LayoutParams(-1,-2);
+                  p.setMargins(0,dp(6),0,dp(6));
+                  root.addView(e,p);
+                  return e;
+              }
+
+              void btn(String title, Runnable action) {
                   Button b = new Button(this);
                   b.setText(title);
                   b.setAllCaps(false);
                   b.setTextColor(Color.WHITE);
                   b.setBackgroundTintList(
                       android.content.res.ColorStateList.valueOf(
-                          Color.rgb(24, 45, 66)));
+                          Color.rgb(26,54,72)));
                   b.setOnClickListener(v -> action.run());
-
                   LinearLayout.LayoutParams p =
-                      new LinearLayout.LayoutParams(-1, -2);
-                  p.setMargins(0, dp(5), 0, dp(5));
-                  root.addView(b, p);
+                      new LinearLayout.LayoutParams(-1,-2);
+                  p.setMargins(0,dp(5),0,dp(5));
+                  root.addView(b,p);
               }
 
-              void card(String title, String detail) {
+              void card(String title, String desc) {
                   LinearLayout c = new LinearLayout(this);
                   c.setOrientation(1);
-                  c.setPadding(dp(15), dp(10), dp(15), dp(10));
-                  c.setBackground(shape(
-                      Color.rgb(18, 34, 52), 16));
-
-                  c.addView(label(title, 17, Color.WHITE));
-                  c.addView(label(detail, 13,
-                      Color.rgb(173, 194, 211)));
-
+                  c.setPadding(dp(15),dp(10),dp(15),dp(10));
+                  c.setBackground(shape(panel));
+                  c.addView(text(title,17,Color.WHITE));
+                  c.addView(text(desc,13,0xFFB5C8D9));
                   LinearLayout.LayoutParams p =
-                      new LinearLayout.LayoutParams(-1, -2);
-                  p.setMargins(0, dp(6), 0, dp(6));
-                  root.addView(c, p);
+                      new LinearLayout.LayoutParams(-1,-2);
+                  p.setMargins(0,dp(6),0,dp(6));
+                  root.addView(c,p);
               }
 
-              @Override
-              public void onCreate(Bundle b) {
+              void toast(String s) {
+                  Toast.makeText(this,s,Toast.LENGTH_LONG).show();
+              }
+
+              @Override public void onCreate(Bundle b) {
                   super.onCreate(b);
+                  getWindow().setStatusBarColor(bg);
+                  getWindow().setNavigationBarColor(bg);
+                  auth = FirebaseAuth.getInstance();
+                  db = FirebaseFirestore.getInstance();
 
-                  getWindow().setStatusBarColor(
-                      Color.rgb(8, 17, 31));
-                  getWindow().setNavigationBarColor(
-                      Color.rgb(8, 17, 31));
+                  if (auth.getCurrentUser() == null) login();
+                  else dashboard();
+              }
 
-                  ScrollView scroll = new ScrollView(this);
-                  scroll.setBackgroundColor(
-                      Color.rgb(8, 17, 31));
+              void login() {
+                  base("Parent Login");
+                  root.addView(text(
+                      "Masuk untuk mengelola perangkat keluarga.",
+                      14,0xFFB5C8D9));
 
-                  root = new LinearLayout(this);
-                  root.setOrientation(1);
-                  root.setPadding(dp(20), dp(20),
-                      dp(20), dp(25));
+                  email = input("Email",33);
+                  password = input("Password minimal 6 karakter",129);
 
-                  scroll.addView(root);
-                  setContentView(scroll);
+                  btn("Masuk",() -> authenticate(false));
+                  btn("Buat akun baru",() -> authenticate(true));
 
-                  root.addView(label(
-                      "FAMILYGUARD  /  PARENT", 13,
-                      Color.rgb(83, 230, 208)));
+                  root.addView(text(
+                      "Firebase Authentication • Online",
+                      12,cyan));
+              }
 
-                  TextView heading = label(
-                      "Kontrol Keluarga", 29, Color.WHITE);
-                  heading.setTypeface(null, Typeface.BOLD);
-                  root.addView(heading);
+              void authenticate(boolean register) {
+                  String em = email.getText().toString().trim();
+                  String pw = password.getText().toString();
 
-                  root.addView(label(
-                      "Kelola perangkat keluarga dalam satu tempat.",
-                      14, Color.LTGRAY));
+                  if (em.isEmpty() || pw.length()<6) {
+                      toast("Periksa email dan password.");
+                      return;
+                  }
+
+                  if (register) {
+                      auth.createUserWithEmailAndPassword(em,pw)
+                          .addOnCompleteListener(task -> {
+                              if(task.isSuccessful()) saveProfile();
+                              else toast("Registrasi gagal: "+
+                                  task.getException().getMessage());
+                          });
+                  } else {
+                      auth.signInWithEmailAndPassword(em,pw)
+                          .addOnCompleteListener(task -> {
+                              if(task.isSuccessful()) saveProfile();
+                              else toast("Login gagal: "+
+                                  task.getException().getMessage());
+                          });
+                  }
+              }
+
+              void saveProfile() {
+                  String uid = auth.getUid();
+                  Map<String,Object> data = new HashMap<>();
+                  data.put("email",
+                      auth.getCurrentUser().getEmail());
+                  data.put("role","parent");
+                  data.put("updatedAt",
+                      com.google.firebase.firestore.FieldValue.serverTimestamp());
+
+                  db.collection("users").document(uid)
+                      .set(data,
+                          com.google.firebase.firestore.SetOptions.merge())
+                      .addOnSuccessListener(v -> dashboard())
+                      .addOnFailureListener(e ->
+                          toast("Gagal menyimpan profil: "+e.getMessage()));
+              }
+
+              void dashboard() {
+                  if(auth.getCurrentUser()==null) {
+                      login();
+                      return;
+                  }
+
+                  base("Dashboard");
+                  root.addView(text(
+                      "Selamat datang, orang tua.",
+                      15,cyan));
+                  root.addView(text(
+                      auth.getCurrentUser().getEmail(),
+                      13,0xFFB5C8D9));
 
                   card("Perangkat anak",
                       "Belum ada perangkat yang terhubung.");
 
-                  card("Status koneksi",
-                      "Mode demo lokal • Firebase belum diatur.");
+                  card("Koneksi Firebase",
+                      "Login aktif. Profil disinkronkan ke Firestore.");
 
-                  card("Waktu layar",
-                      "Pengaturan jadwal akan tersedia setelah "
-                      + "aplikasi pendamping terhubung.");
-
-                  button("＋  Hubungkan perangkat", () -> {
-                      android.widget.EditText input =
-                          new android.widget.EditText(this);
-                      input.setHint("Masukkan kode pairing");
-                      new android.app.AlertDialog.Builder(this)
-                          .setTitle("Hubungkan perangkat")
+                  btn("Hubungkan perangkat",
+                      () -> new AlertDialog.Builder(this)
+                          .setTitle("Pairing perangkat")
                           .setMessage(
-                              "Pairing online akan diaktifkan "
-                              + "setelah Firebase disiapkan.")
-                          .setView(input)
-                          .setPositiveButton("Lanjut", (d, w) -> {
-                              new android.app.AlertDialog.Builder(this)
-                                  .setMessage(
-                                      "Mode demo: kode belum "
-                                      + "diverifikasi oleh server.")
-                                  .setPositiveButton("OK", null)
-                                  .show();
-                          })
-                          .setNegativeButton("Batal", null)
-                          .show();
+                              "Pairing aman memerlukan validasi "
+                              +"kode melalui backend. Fitur ini "
+                              +"belum diaktifkan.")
+                          .setPositiveButton("Mengerti",null)
+                          .show());
+
+                  btn("Muat ulang profil",() -> saveProfile());
+
+                  btn("Keluar",() -> {
+                      auth.signOut();
+                      login();
                   });
 
-                  button("Jadwal penggunaan", () -> showInfo(
-                      "Jadwal penggunaan",
-                      "Fitur ini membutuhkan sinkronisasi server "
-                      + "dan aplikasi pendamping pada perangkat anak."));
-
-                  button("Lokasi perangkat", () -> showInfo(
-                      "Lokasi",
-                      "Lokasi hanya akan ditampilkan setelah "
-                      + "perangkat anak memberikan izin dan "
-                      + "mengaktifkan berbagi lokasi."));
-
-                  root.addView(label(
-                      "FAMILYGUARD • BUILD 1.0",
-                      11, Color.GRAY));
-              }
-
-              void showInfo(String title, String message) {
-                  new android.app.AlertDialog.Builder(this)
-                      .setTitle(title)
-                      .setMessage(message)
-                      .setPositiveButton("Mengerti", null)
-                      .show();
+                  root.addView(text(
+                      "FamilyGuard Parent • v1.1",
+                      12,0xFF8CA2B8));
               }
           }
           EOF
@@ -261,6 +368,7 @@ jobs:
       - name: Build APK
         run: |
           gradle --no-daemon assembleDebug
+          mkdir -p output
           cp app/build/outputs/apk/debug/app-debug.apk \
             output/FamilyGuard-Parent.apk
 

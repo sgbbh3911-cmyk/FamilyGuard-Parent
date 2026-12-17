@@ -1,0 +1,273 @@
+
+name: Build FamilyGuard Parent APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK
+        run: sdkmanager "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Create Android project
+        run: |
+          mkdir -p app/src/main/java/com/familyguard/parent
+          mkdir -p app/src/main/res/values
+          mkdir -p output
+
+          cat > settings.gradle <<'EOF'
+          pluginManagement {
+              repositories {
+                  google()
+                  mavenCentral()
+                  gradlePluginPortal()
+              }
+          }
+          dependencyResolutionManagement {
+              repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+              repositories {
+                  google()
+                  mavenCentral()
+              }
+          }
+          rootProject.name = 'FamilyGuardParent'
+          include ':app'
+          EOF
+
+          cat > build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application' version '8.7.3' apply false
+          }
+          EOF
+
+          cat > app/build.gradle <<'EOF'
+          plugins {
+              id 'com.android.application'
+          }
+
+          android {
+              namespace 'com.familyguard.parent'
+              compileSdk 35
+
+              defaultConfig {
+                  applicationId 'com.familyguard.parent'
+                  minSdk 23
+                  targetSdk 28
+                  versionCode 1
+                  versionName '1.0'
+              }
+          }
+          EOF
+
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <application
+                  android:theme="@android:style/Theme.Material.NoActionBar"
+                  android:label="FamilyGuard Parent"
+                  android:usesCleartextTraffic="false">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+
+          cat > app/src/main/java/com/familyguard/parent/MainActivity.java <<'EOF'
+          package com.familyguard.parent;
+
+          import android.app.Activity;
+          import android.os.Bundle;
+          import android.graphics.Color;
+          import android.graphics.Typeface;
+          import android.view.Gravity;
+          import android.widget.*;
+          import android.graphics.drawable.GradientDrawable;
+
+          public class MainActivity extends Activity {
+              LinearLayout root;
+
+              int dp(int n) {
+                  return (int)(n * getResources()
+                      .getDisplayMetrics().density);
+              }
+
+              GradientDrawable shape(int color, int radius) {
+                  GradientDrawable d = new GradientDrawable();
+                  d.setColor(color);
+                  d.setCornerRadius(dp(radius));
+                  return d;
+              }
+
+              TextView label(String value, int size, int color) {
+                  TextView t = new TextView(this);
+                  t.setText(value);
+                  t.setTextSize(size);
+                  t.setTextColor(color);
+                  t.setPadding(0, dp(7), 0, dp(7));
+                  return t;
+              }
+
+              void button(String title, Runnable action) {
+                  Button b = new Button(this);
+                  b.setText(title);
+                  b.setAllCaps(false);
+                  b.setTextColor(Color.WHITE);
+                  b.setBackgroundTintList(
+                      android.content.res.ColorStateList.valueOf(
+                          Color.rgb(24, 45, 66)));
+                  b.setOnClickListener(v -> action.run());
+
+                  LinearLayout.LayoutParams p =
+                      new LinearLayout.LayoutParams(-1, -2);
+                  p.setMargins(0, dp(5), 0, dp(5));
+                  root.addView(b, p);
+              }
+
+              void card(String title, String detail) {
+                  LinearLayout c = new LinearLayout(this);
+                  c.setOrientation(1);
+                  c.setPadding(dp(15), dp(10), dp(15), dp(10));
+                  c.setBackground(shape(
+                      Color.rgb(18, 34, 52), 16));
+
+                  c.addView(label(title, 17, Color.WHITE));
+                  c.addView(label(detail, 13,
+                      Color.rgb(173, 194, 211)));
+
+                  LinearLayout.LayoutParams p =
+                      new LinearLayout.LayoutParams(-1, -2);
+                  p.setMargins(0, dp(6), 0, dp(6));
+                  root.addView(c, p);
+              }
+
+              @Override
+              public void onCreate(Bundle b) {
+                  super.onCreate(b);
+
+                  getWindow().setStatusBarColor(
+                      Color.rgb(8, 17, 31));
+                  getWindow().setNavigationBarColor(
+                      Color.rgb(8, 17, 31));
+
+                  ScrollView scroll = new ScrollView(this);
+                  scroll.setBackgroundColor(
+                      Color.rgb(8, 17, 31));
+
+                  root = new LinearLayout(this);
+                  root.setOrientation(1);
+                  root.setPadding(dp(20), dp(20),
+                      dp(20), dp(25));
+
+                  scroll.addView(root);
+                  setContentView(scroll);
+
+                  root.addView(label(
+                      "FAMILYGUARD  /  PARENT", 13,
+                      Color.rgb(83, 230, 208)));
+
+                  TextView heading = label(
+                      "Kontrol Keluarga", 29, Color.WHITE);
+                  heading.setTypeface(null, Typeface.BOLD);
+                  root.addView(heading);
+
+                  root.addView(label(
+                      "Kelola perangkat keluarga dalam satu tempat.",
+                      14, Color.LTGRAY));
+
+                  card("Perangkat anak",
+                      "Belum ada perangkat yang terhubung.");
+
+                  card("Status koneksi",
+                      "Mode demo lokal • Firebase belum diatur.");
+
+                  card("Waktu layar",
+                      "Pengaturan jadwal akan tersedia setelah "
+                      + "aplikasi pendamping terhubung.");
+
+                  button("＋  Hubungkan perangkat", () -> {
+                      android.widget.EditText input =
+                          new android.widget.EditText(this);
+                      input.setHint("Masukkan kode pairing");
+                      new android.app.AlertDialog.Builder(this)
+                          .setTitle("Hubungkan perangkat")
+                          .setMessage(
+                              "Pairing online akan diaktifkan "
+                              + "setelah Firebase disiapkan.")
+                          .setView(input)
+                          .setPositiveButton("Lanjut", (d, w) -> {
+                              new android.app.AlertDialog.Builder(this)
+                                  .setMessage(
+                                      "Mode demo: kode belum "
+                                      + "diverifikasi oleh server.")
+                                  .setPositiveButton("OK", null)
+                                  .show();
+                          })
+                          .setNegativeButton("Batal", null)
+                          .show();
+                  });
+
+                  button("Jadwal penggunaan", () -> showInfo(
+                      "Jadwal penggunaan",
+                      "Fitur ini membutuhkan sinkronisasi server "
+                      + "dan aplikasi pendamping pada perangkat anak."));
+
+                  button("Lokasi perangkat", () -> showInfo(
+                      "Lokasi",
+                      "Lokasi hanya akan ditampilkan setelah "
+                      + "perangkat anak memberikan izin dan "
+                      + "mengaktifkan berbagi lokasi."));
+
+                  root.addView(label(
+                      "FAMILYGUARD • BUILD 1.0",
+                      11, Color.GRAY));
+              }
+
+              void showInfo(String title, String message) {
+                  new android.app.AlertDialog.Builder(this)
+                      .setTitle(title)
+                      .setMessage(message)
+                      .setPositiveButton("Mengerti", null)
+                      .show();
+              }
+          }
+          EOF
+
+      - name: Build APK
+        run: |
+          gradle --no-daemon assembleDebug
+          cp app/build/outputs/apk/debug/app-debug.apk \
+            output/FamilyGuard-Parent.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: FamilyGuard-Parent-APK
+          path: output/FamilyGuard-Parent.apk
+          if-no-files-found: error
+          retention-days: 14

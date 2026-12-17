@@ -58,6 +58,11 @@ jobs:
           mkdir -p app/src/main/java/com/familyguard/parent
           mkdir -p app/src/main/res/values
 
+          cat > gradle.properties <<'EOF'
+          android.useAndroidX=true
+          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          EOF
+
           cat > settings.gradle <<'EOF'
           pluginManagement {
               repositories {
@@ -346,7 +351,8 @@ jobs:
               }
 
               String errorMessage(Exception e) {
-                  return e == null ? "Kesalahan tidak diketahui"
+                  return e == null
+                      ? "Kesalahan tidak diketahui"
                       : e.getMessage();
               }
 
@@ -420,6 +426,11 @@ jobs:
               }
           }
           EOF
+
+      - name: Verify AndroidX configuration
+        run: |
+          grep -n "android.useAndroidX=true" gradle.properties
+          test -f app/google-services.json
 
       - name: Build APK
         run: |

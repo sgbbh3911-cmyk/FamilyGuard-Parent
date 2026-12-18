@@ -30,14 +30,14 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          cmdline-tools-version: 12266719
+          packages: |
+            platform-tools
+            platforms;android-35
+            build-tools;35.0.0
 
-      - name: Install Android SDK packages
-        run: |
-          sdkmanager --install \
-            "platforms;android-35" \
-            "build-tools;35.0.0"
-
-      - name: Prepare and validate Firebase configs
+      - name: Prepare Firebase configs
         env:
           PARENT_JSON: ${{ secrets.FIREBASE_PARENT_JSON }}
           CHILD_JSON: ${{ secrets.FIREBASE_CHILD_JSON }}
@@ -46,71 +46,52 @@ jobs:
           set -euo pipefail
 
           if [ -z "$PARENT_JSON" ]; then
-            echo "::error::Secret FIREBASE_PARENT_JSON belum diisi."
+            echo "::error::FIREBASE_PARENT_JSON belum diisi"
             exit 1
           fi
 
           if [ -z "$CHILD_JSON" ]; then
-            echo "::error::Secret FIREBASE_CHILD_JSON belum diisi."
+            echo "::error::FIREBASE_CHILD_JSON belum diisi"
             exit 1
           fi
 
           mkdir -p config parent child
 
-          printf '%s' "$PARENT_JSON" \
-            > config/parent-google-services.json
-
-          printf '%s' "$CHILD_JSON" \
-            > config/child-google-services.json
+          printf '%s' "$PARENT_JSON" > config/parent.json
+          printf '%s' "$CHILD_JSON" > config/child.json
 
           python3 - <<'PY'
           import json
-          import sys
 
           checks = [
-              (
-                  "config/parent-google-services.json",
-                  "com.familyguard.parent"
-              ),
-              (
-                  "config/child-google-services.json",
-                  "com.familyguard.child"
-              ),
+              ("config/parent.json", "com.familyguard.parent"),
+              ("config/child.json", "com.familyguard.child"),
           ]
 
-          for path, expected_package in checks:
-              try:
-                  with open(path, encoding="utf-8") as f:
-                      data = json.load(f)
-              except Exception:
-                  sys.exit(f"ERROR: JSON tidak valid: {path}")
+          for path, expected in checks:
+              with open(path, encoding="utf-8") as f:
+                  data = json.load(f)
 
               packages = [
-                  client.get("client_info", {})
-                        .get("android_client_info", {})
-                        .get("package_name")
-                  for client in data.get("client", [])
+                  c.get("client_info", {})
+                   .get("android_client_info", {})
+                   .get("package_name")
+                  for c in data.get("client", [])
               ]
 
-              if expected_package not in packages:
-                  sys.exit(
-                      f"ERROR: {path} harus memiliki package "
-                      f"{expected_package}. Ditemukan: {packages}"
+              if expected not in packages:
+                  raise SystemExit(
+                      f"Package {expected} tidak ditemukan di {path}"
                   )
 
-              project_id = data.get("project_info", {}).get("project_id")
-              if not project_id:
-                  sys.exit(f"ERROR: project_id tidak ditemukan di {path}")
+              if not data.get("project_info", {}).get("project_id"):
+                  raise SystemExit(f"project_id tidak ditemukan di {path}")
 
-              print(f"Valid: {expected_package}")
-              print(f"Firebase project: {project_id}")
+              print(f"Konfigurasi valid: {expected}")
           PY
 
-          cp config/parent-google-services.json \
-            parent/google-services.json
-
-          cp config/child-google-services.json \
-            child/google-services.json
+          cp config/parent.json parent/google-services.json
+          cp config/child.json child/google-services.json
 
       - name: Generate Android project
         shell: bash
@@ -257,6 +238,7 @@ jobs:
               FirebaseFirestore db;
               LinearLayout root;
               EditText email, pass, code;
+
               int bg = 0xFF080D19;
               int panel = 0xFF172438;
               int cyan = 0xFF55EBD5;
@@ -351,6 +333,11 @@ jobs:
                   Toast.makeText(this, s, Toast.LENGTH_LONG).show();
               }
 
+              String value(String s) {
+                  return s == null || s.isEmpty()
+                      ? "Tidak diketahui" : s;
+              }
+
               @Override
               public void onCreate(Bundle b) {
                   super.onCreate(b);
@@ -360,11 +347,8 @@ jobs:
                   auth = FirebaseAuth.getInstance();
                   db = FirebaseFirestore.getInstance();
 
-                  if (auth.getCurrentUser() == null) {
-                      login();
-                  } else {
-                      home();
-                  }
+                  if (auth.getCurrentUser() == null) login();
+                  else home();
               }
 
               void login() {
@@ -372,7 +356,7 @@ jobs:
                       BuildConfig.CHILD_APP
                           ? "FamilyGuard Child"
                           : "FamilyGuard Parent",
-                      "Akun aman • Firebase"
+                      "Akun Firebase"
                   );
 
                   email = input("Email", 33);
@@ -383,7 +367,6 @@ jobs:
 
                   button("Reset kata sandi", () -> {
                       String e = email.getText().toString().trim();
-
                       if (e.isEmpty()) {
                           toast("Masukkan email.");
                           return;
@@ -391,7 +374,7 @@ jobs:
 
                       auth.sendPasswordResetEmail(e)
                           .addOnSuccessListener(v ->
-                              toast("Permintaan reset dikirim jika akun tersedia."))
+                              toast("Permintaan reset email dikirim jika akun tersedia."))
                           .addOnFailureListener(x ->
                               toast("Gagal mengirim reset email."));
                   });
@@ -410,7 +393,7 @@ jobs:
                       auth.createUserWithEmailAndPassword(e, p)
                           .addOnSuccessListener(v -> home())
                           .addOnFailureListener(x ->
-                              toast("Pendaftaran gagal: " + x.getMessage()));
+                              toast("Daftar gagal: " + x.getMessage()));
                   } else {
                       auth.signInWithEmailAndPassword(e, p)
                           .addOnSuccessListener(v -> home())
@@ -425,18 +408,15 @@ jobs:
                       return;
                   }
 
-                  if (BuildConfig.CHILD_APP) {
-                      childHome();
-                  } else {
-                      parentHome();
-                  }
+                  if (BuildConfig.CHILD_APP) childHome();
+                  else parentHome();
               }
 
               void parentHome() {
                   base("Dashboard", "FamilyGuard Parent");
                   card("Akun", auth.getCurrentUser().getEmail());
                   card("Perangkat anak",
-                      "Buat kode pairing, lalu masukkan di HP anak.");
+                      "Buat kode pairing lalu masukkan di HP anak.");
 
                   button("Buat kode pairing", () -> createCode());
                   button("Lihat perangkat terhubung", () -> showDevices());
@@ -466,8 +446,8 @@ jobs:
                           t.setTextIsSelectable(true);
                           root.addView(t);
 
-                          card("Keamanan",
-                              "Gunakan kode hanya untuk perangkat yang kamu izinkan.");
+                          card("Privasi",
+                              "Hubungkan hanya perangkat yang pemiliknya menyetujui.");
 
                           button("Periksa status perangkat",
                               () -> watchPairing(id));
@@ -491,49 +471,34 @@ jobs:
                           }
 
                           String child = d.getString("childUid");
-
                           if (child == null || child.isEmpty()) {
                               toast("Belum ada perangkat yang terhubung.");
                               return;
                           }
 
                           base("Perangkat terhubung", "FamilyGuard Child");
+                          card("Merek HP", value(d.getString("deviceBrand")));
+                          card("Model HP", value(d.getString("deviceModel")));
+                          card("Versi Android", value(d.getString("androidVersion")));
+                          card("Status", "Pairing terdaftar.");
 
-                          card("Merek HP",
-                              value(d.getString("deviceBrand")));
-                          card("Model HP",
-                              value(d.getString("deviceModel")));
-                          card("Versi Android",
-                              value(d.getString("androidVersion")));
-                          card("Status", "Perangkat telah dipasangkan.");
-
-                          button("Muat ulang status",
-                              () -> watchPairing(id));
+                          button("Muat ulang status", () -> watchPairing(id));
                           button("Kembali", () -> parentHome());
                       })
                       .addOnFailureListener(e ->
                           toast("Gagal membaca status: " + e.getMessage()));
               }
 
-              String value(String s) {
-                  return s == null || s.isEmpty()
-                      ? "Tidak diketahui" : s;
-              }
-
               void showDevices() {
-                  base("Perangkat anak",
-                      "Masukkan kode pairing yang dibuat akun ini.");
-
+                  base("Perangkat anak", "Masukkan kode pairing milik akun ini.");
                   EditText id = input("Kode pairing", 1);
 
                   button("Periksa kode", () -> {
                       String v = id.getText().toString().trim();
-
                       if (v.isEmpty()) {
                           toast("Masukkan kode.");
                           return;
                       }
-
                       watchPairing(v);
                   });
 
@@ -542,13 +507,12 @@ jobs:
 
               void childHome() {
                   base("Perangkat anak",
-                      "Hubungkan HP ini dengan izin pemilik perangkat.");
+                      "Hubungkan HP ini dengan persetujuan pemiliknya.");
 
                   card("Akun anak", auth.getCurrentUser().getEmail());
                   code = input("Masukkan kode pairing", 1);
 
                   button("Hubungkan perangkat", () -> claimCode());
-
                   button("Keluar", () -> {
                       auth.signOut();
                       login();
@@ -587,8 +551,7 @@ jobs:
                       }
 
                       if (existing != null && !existing.isEmpty()) {
-                          throw new RuntimeException(
-                              "Kode sudah digunakan.");
+                          throw new RuntimeException("Kode sudah digunakan.");
                       }
 
                       Map<String, Object> update = new HashMap<>();
@@ -602,13 +565,10 @@ jobs:
                       return true;
                   }).addOnSuccessListener(v -> {
                       base("Terhubung", "Perangkat berhasil dipasangkan.");
-
                       card("Merek HP", brand);
                       card("Model HP", model);
                       card("Versi Android", version);
-                      card("Status",
-                          "Perangkat ini sudah mengirim informasi perangkat.");
-
+                      card("Status", "Perangkat telah dipasangkan.");
                       button("Kembali", () -> childHome());
                   }).addOnFailureListener(e ->
                       toast("Pairing gagal: " + e.getMessage()));
@@ -624,7 +584,8 @@ jobs:
             /tmp/MainActivity.java \
             > child/src/main/java/com/familyguard/child/MainActivity.java
 
-      - name: Build Parent and Child APKs
+      - name: Build APKs
+        shell: bash
         run: |
           set -euo pipefail
 

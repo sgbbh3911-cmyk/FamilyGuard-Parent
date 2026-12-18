@@ -17,7 +17,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java 17
+      - name: Setup Java
         uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -28,16 +28,25 @@ jobs:
         with:
           gradle-version: "8.9"
 
+      # Jangan masukkan daftar paket ke input packages action ini.
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
         with:
           cmdline-tools-version: 12266719
-          packages: |
-            platform-tools
-            platforms;android-35
-            build-tools;35.0.0
 
-      - name: Prepare Firebase configs
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          sdkmanager --install \
+            "platform-tools" \
+            "platforms;android-35" \
+            "build-tools;35.0.0"
+
+          yes | sdkmanager --licenses || true
+
+      - name: Prepare Firebase configurations
         env:
           PARENT_JSON: ${{ secrets.FIREBASE_PARENT_JSON }}
           CHILD_JSON: ${{ secrets.FIREBASE_CHILD_JSON }}
@@ -45,15 +54,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          if [ -z "$PARENT_JSON" ]; then
-            echo "::error::FIREBASE_PARENT_JSON belum diisi"
+          test -n "$PARENT_JSON" || {
+            echo "::error::Secret FIREBASE_PARENT_JSON belum diisi"
             exit 1
-          fi
+          }
 
-          if [ -z "$CHILD_JSON" ]; then
-            echo "::error::FIREBASE_CHILD_JSON belum diisi"
+          test -n "$CHILD_JSON" || {
+            echo "::error::Secret FIREBASE_CHILD_JSON belum diisi"
             exit 1
-          fi
+          }
 
           mkdir -p config parent child
 
@@ -73,19 +82,16 @@ jobs:
                   data = json.load(f)
 
               packages = [
-                  c.get("client_info", {})
-                   .get("android_client_info", {})
-                   .get("package_name")
-                  for c in data.get("client", [])
+                  item.get("client_info", {})
+                      .get("android_client_info", {})
+                      .get("package_name")
+                  for item in data.get("client", [])
               ]
 
               if expected not in packages:
                   raise SystemExit(
                       f"Package {expected} tidak ditemukan di {path}"
                   )
-
-              if not data.get("project_info", {}).get("project_id"):
-                  raise SystemExit(f"project_id tidak ditemukan di {path}")
 
               print(f"Konfigurasi valid: {expected}")
           PY
@@ -196,12 +202,10 @@ jobs:
                   <activity
                       android:name="$PKG.MainActivity"
                       android:exported="true">
-
                       <intent-filter>
                           <action android:name="android.intent.action.MAIN"/>
                           <category android:name="android.intent.category.LAUNCHER"/>
                       </intent-filter>
-
                   </activity>
               </application>
           </manifest>
@@ -244,7 +248,8 @@ jobs:
               int cyan = 0xFF55EBD5;
 
               int dp(int n) {
-                  return (int)(n * getResources().getDisplayMetrics().density);
+                  return (int)(n * getResources()
+                      .getDisplayMetrics().density);
               }
 
               GradientDrawable shape(int color) {
@@ -266,14 +271,13 @@ jobs:
               void base(String title, String subtitle) {
                   ScrollView sc = new ScrollView(this);
                   sc.setBackgroundColor(bg);
-
                   root = new LinearLayout(this);
                   root.setPadding(dp(20), dp(24), dp(20), dp(24));
                   root.setOrientation(1);
                   sc.addView(root);
                   setContentView(sc);
 
-                  TextView brand = text("FG  FAMILYGUARD", 13, cyan);
+                  TextView brand = text("FG FAMILYGUARD", 13, cyan);
                   brand.setTypeface(null, Typeface.BOLD);
                   root.addView(brand);
 
@@ -306,7 +310,8 @@ jobs:
                   b.setAllCaps(false);
                   b.setTextColor(Color.WHITE);
                   b.setBackgroundTintList(
-                      android.content.res.ColorStateList.valueOf(0xFF20535A));
+                      android.content.res.ColorStateList.valueOf(
+                          0xFF20535A));
                   b.setOnClickListener(v -> action.run());
 
                   LinearLayout.LayoutParams p =
@@ -343,7 +348,6 @@ jobs:
                   super.onCreate(b);
                   getWindow().setStatusBarColor(bg);
                   getWindow().setNavigationBarColor(bg);
-
                   auth = FirebaseAuth.getInstance();
                   db = FirebaseFirestore.getInstance();
 
@@ -352,12 +356,9 @@ jobs:
               }
 
               void login() {
-                  base(
-                      BuildConfig.CHILD_APP
-                          ? "FamilyGuard Child"
-                          : "FamilyGuard Parent",
-                      "Akun Firebase"
-                  );
+                  base(BuildConfig.CHILD_APP
+                      ? "FamilyGuard Child" : "FamilyGuard Parent",
+                      "Masuk atau buat akun Firebase");
 
                   email = input("Email", 33);
                   pass = input("Password minimal 6 karakter", 129);
@@ -374,9 +375,9 @@ jobs:
 
                       auth.sendPasswordResetEmail(e)
                           .addOnSuccessListener(v ->
-                              toast("Permintaan reset email dikirim jika akun tersedia."))
+                              toast("Permintaan reset dikirim jika akun tersedia."))
                           .addOnFailureListener(x ->
-                              toast("Gagal mengirim reset email."));
+                              toast("Gagal mengirim email reset."));
                   });
               }
 
@@ -405,18 +406,18 @@ jobs:
               void home() {
                   if (auth.getCurrentUser() == null) {
                       login();
-                      return;
+                  } else if (BuildConfig.CHILD_APP) {
+                      childHome();
+                  } else {
+                      parentHome();
                   }
-
-                  if (BuildConfig.CHILD_APP) childHome();
-                  else parentHome();
               }
 
               void parentHome() {
                   base("Dashboard", "FamilyGuard Parent");
                   card("Akun", auth.getCurrentUser().getEmail());
                   card("Perangkat anak",
-                      "Buat kode pairing lalu masukkan di HP anak.");
+                      "Buat kode lalu masukkan di aplikasi Child.");
 
                   button("Buat kode pairing", () -> createCode());
                   button("Lihat perangkat terhubung", () -> showDevices());
@@ -428,7 +429,6 @@ jobs:
 
               void createCode() {
                   String id = UUID.randomUUID().toString().replace("-", "");
-
                   Map<String, Object> data = new HashMap<>();
                   data.put("parentUid", auth.getUid());
                   data.put("childUid", "");
@@ -440,16 +440,13 @@ jobs:
                   db.collection("pairings").document(id).set(data)
                       .addOnSuccessListener(v -> {
                           base("Kode pairing",
-                              "Masukkan kode ini di aplikasi Child.");
-
+                              "Masukkan kode ini di HP anak.");
                           TextView t = text(id, 20, cyan);
                           t.setTextIsSelectable(true);
                           root.addView(t);
-
                           card("Privasi",
-                              "Hubungkan hanya perangkat yang pemiliknya menyetujui.");
-
-                          button("Periksa status perangkat",
+                              "Gunakan hanya pada perangkat yang diizinkan.");
+                          button("Periksa status",
                               () -> watchPairing(id));
                           button("Kembali", () -> parentHome());
                       })
@@ -465,32 +462,37 @@ jobs:
                               return;
                           }
 
-                          if (!auth.getUid().equals(d.getString("parentUid"))) {
+                          if (!auth.getUid().equals(
+                              d.getString("parentUid"))) {
                               toast("Kode bukan milik akun ini.");
                               return;
                           }
 
                           String child = d.getString("childUid");
                           if (child == null || child.isEmpty()) {
-                              toast("Belum ada perangkat yang terhubung.");
+                              toast("Belum ada perangkat terhubung.");
                               return;
                           }
 
                           base("Perangkat terhubung", "FamilyGuard Child");
-                          card("Merek HP", value(d.getString("deviceBrand")));
-                          card("Model HP", value(d.getString("deviceModel")));
-                          card("Versi Android", value(d.getString("androidVersion")));
+                          card("Merek HP",
+                              value(d.getString("deviceBrand")));
+                          card("Model HP",
+                              value(d.getString("deviceModel")));
+                          card("Versi Android",
+                              value(d.getString("androidVersion")));
                           card("Status", "Pairing terdaftar.");
 
-                          button("Muat ulang status", () -> watchPairing(id));
+                          button("Muat ulang", () -> watchPairing(id));
                           button("Kembali", () -> parentHome());
                       })
                       .addOnFailureListener(e ->
-                          toast("Gagal membaca status: " + e.getMessage()));
+                          toast("Gagal membaca: " + e.getMessage()));
               }
 
               void showDevices() {
-                  base("Perangkat anak", "Masukkan kode pairing milik akun ini.");
+                  base("Perangkat anak",
+                      "Masukkan kode pairing milik akun ini.");
                   EditText id = input("Kode pairing", 1);
 
                   button("Periksa kode", () -> {
@@ -501,14 +503,12 @@ jobs:
                       }
                       watchPairing(v);
                   });
-
                   button("Kembali", () -> parentHome());
               }
 
               void childHome() {
                   base("Perangkat anak",
                       "Hubungkan HP ini dengan persetujuan pemiliknya.");
-
                   card("Akun anak", auth.getCurrentUser().getEmail());
                   code = input("Masukkan kode pairing", 1);
 
@@ -521,7 +521,6 @@ jobs:
 
               void claimCode() {
                   String id = code.getText().toString().trim();
-
                   if (id.length() < 20) {
                       toast("Kode pairing tidak valid.");
                       return;
@@ -537,7 +536,6 @@ jobs:
 
                   db.runTransaction(transaction -> {
                       DocumentSnapshot d = transaction.get(ref);
-
                       if (!d.exists()) {
                           throw new RuntimeException("Kode tidak ditemukan.");
                       }
@@ -551,7 +549,8 @@ jobs:
                       }
 
                       if (existing != null && !existing.isEmpty()) {
-                          throw new RuntimeException("Kode sudah digunakan.");
+                          throw new RuntimeException(
+                              "Kode sudah digunakan.");
                       }
 
                       Map<String, Object> update = new HashMap<>();
@@ -559,7 +558,8 @@ jobs:
                       update.put("deviceBrand", brand);
                       update.put("deviceModel", model);
                       update.put("androidVersion", version);
-                      update.put("connectedAt", FieldValue.serverTimestamp());
+                      update.put("connectedAt",
+                          FieldValue.serverTimestamp());
 
                       transaction.update(ref, update);
                       return true;

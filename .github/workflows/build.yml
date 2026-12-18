@@ -13,38 +13,64 @@ jobs:
   build:
     runs-on: ubuntu-latest
 
+    env:
+      ANDROID_HOME: /usr/local/lib/android/sdk
+      ANDROID_SDK_ROOT: /usr/local/lib/android/sdk
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Setup Java
+      - name: Setup Java 17
         uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: "17"
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.9
         uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "8.9"
 
-      # Jangan masukkan daftar paket ke input packages action ini.
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-        with:
-          cmdline-tools-version: 12266719
+      # Gunakan SDK runner secara langsung.
+      # Tidak menggunakan android-actions/setup-android.
+      - name: Locate Android SDK
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          if [ ! -d "$ANDROID_HOME" ]; then
+            echo "::error::Android SDK tidak ditemukan di $ANDROID_HOME"
+            exit 1
+          fi
+
+          SDKMANAGER="$(find "$ANDROID_HOME/cmdline-tools" \
+            -type f -name sdkmanager 2>/dev/null | head -n 1 || true)"
+
+          if [ -z "$SDKMANAGER" ]; then
+            echo "::error::sdkmanager tidak ditemukan di Android SDK runner"
+            exit 1
+          fi
+
+          echo "SDKMANAGER=$SDKMANAGER" >> "$GITHUB_ENV"
+          echo "Android SDK ditemukan."
+
+      - name: Accept Android SDK licenses
+        shell: bash
+        run: |
+          set -euo pipefail
+          yes | "$SDKMANAGER" \
+            --sdk_root="$ANDROID_HOME" --licenses || true
 
       - name: Install Android SDK packages
         shell: bash
         run: |
           set -euo pipefail
 
-          sdkmanager --install \
+          "$SDKMANAGER" --sdk_root="$ANDROID_HOME" --install \
             "platform-tools" \
             "platforms;android-35" \
             "build-tools;35.0.0"
-
-          yes | sdkmanager --licenses || true
 
       - name: Prepare Firebase configurations
         env:
@@ -54,15 +80,15 @@ jobs:
         run: |
           set -euo pipefail
 
-          test -n "$PARENT_JSON" || {
+          if [ -z "$PARENT_JSON" ]; then
             echo "::error::Secret FIREBASE_PARENT_JSON belum diisi"
             exit 1
-          }
+          fi
 
-          test -n "$CHILD_JSON" || {
+          if [ -z "$CHILD_JSON" ]; then
             echo "::error::Secret FIREBASE_CHILD_JSON belum diisi"
             exit 1
-          }
+          fi
 
           mkdir -p config parent child
 
@@ -82,18 +108,21 @@ jobs:
                   data = json.load(f)
 
               packages = [
-                  item.get("client_info", {})
-                      .get("android_client_info", {})
-                      .get("package_name")
-                  for item in data.get("client", [])
+                  c.get("client_info", {})
+                   .get("android_client_info", {})
+                   .get("package_name")
+                  for c in data.get("client", [])
               ]
 
               if expected not in packages:
                   raise SystemExit(
-                      f"Package {expected} tidak ditemukan di {path}"
+                      f"Package {expected} tidak ditemukan dalam {path}"
                   )
 
-              print(f"Konfigurasi valid: {expected}")
+              if not data.get("project_info", {}).get("project_id"):
+                  raise SystemExit(f"project_id tidak ditemukan: {path}")
+
+              print(f"Valid: {expected}")
           PY
 
           cp config/parent.json parent/google-services.json
@@ -310,8 +339,7 @@ jobs:
                   b.setAllCaps(false);
                   b.setTextColor(Color.WHITE);
                   b.setBackgroundTintList(
-                      android.content.res.ColorStateList.valueOf(
-                          0xFF20535A));
+                      android.content.res.ColorStateList.valueOf(0xFF20535A));
                   b.setOnClickListener(v -> action.run());
 
                   LinearLayout.LayoutParams p =
@@ -417,7 +445,7 @@ jobs:
                   base("Dashboard", "FamilyGuard Parent");
                   card("Akun", auth.getCurrentUser().getEmail());
                   card("Perangkat anak",
-                      "Buat kode lalu masukkan di aplikasi Child.");
+                      "Buat kode pairing lalu masukkan di HP anak.");
 
                   button("Buat kode pairing", () -> createCode());
                   button("Lihat perangkat terhubung", () -> showDevices());
@@ -444,10 +472,11 @@ jobs:
                           TextView t = text(id, 20, cyan);
                           t.setTextIsSelectable(true);
                           root.addView(t);
+
                           card("Privasi",
-                              "Gunakan hanya pada perangkat yang diizinkan.");
-                          button("Periksa status",
-                              () -> watchPairing(id));
+                              "Hubungkan hanya perangkat yang diizinkan.");
+
+                          button("Periksa status", () -> watchPairing(id));
                           button("Kembali", () -> parentHome());
                       })
                       .addOnFailureListener(e ->
@@ -462,8 +491,7 @@ jobs:
                               return;
                           }
 
-                          if (!auth.getUid().equals(
-                              d.getString("parentUid"))) {
+                          if (!auth.getUid().equals(d.getString("parentUid"))) {
                               toast("Kode bukan milik akun ini.");
                               return;
                           }
@@ -475,19 +503,16 @@ jobs:
                           }
 
                           base("Perangkat terhubung", "FamilyGuard Child");
-                          card("Merek HP",
-                              value(d.getString("deviceBrand")));
-                          card("Model HP",
-                              value(d.getString("deviceModel")));
-                          card("Versi Android",
-                              value(d.getString("androidVersion")));
+                          card("Merek HP", value(d.getString("deviceBrand")));
+                          card("Model HP", value(d.getString("deviceModel")));
+                          card("Versi Android", value(d.getString("androidVersion")));
                           card("Status", "Pairing terdaftar.");
 
                           button("Muat ulang", () -> watchPairing(id));
                           button("Kembali", () -> parentHome());
                       })
                       .addOnFailureListener(e ->
-                          toast("Gagal membaca: " + e.getMessage()));
+                          toast("Gagal membaca status: " + e.getMessage()));
               }
 
               void showDevices() {
@@ -503,6 +528,7 @@ jobs:
                       }
                       watchPairing(v);
                   });
+
                   button("Kembali", () -> parentHome());
               }
 
@@ -549,8 +575,7 @@ jobs:
                       }
 
                       if (existing != null && !existing.isEmpty()) {
-                          throw new RuntimeException(
-                              "Kode sudah digunakan.");
+                          throw new RuntimeException("Kode sudah digunakan.");
                       }
 
                       Map<String, Object> update = new HashMap<>();
@@ -558,8 +583,7 @@ jobs:
                       update.put("deviceBrand", brand);
                       update.put("deviceModel", model);
                       update.put("androidVersion", version);
-                      update.put("connectedAt",
-                          FieldValue.serverTimestamp());
+                      update.put("connectedAt", FieldValue.serverTimestamp());
 
                       transaction.update(ref, update);
                       return true;
@@ -584,7 +608,7 @@ jobs:
             /tmp/MainActivity.java \
             > child/src/main/java/com/familyguard/child/MainActivity.java
 
-      - name: Build APKs
+      - name: Build both APKs
         shell: bash
         run: |
           set -euo pipefail

@@ -148,6 +148,8 @@ jobs:
             cat > "$APP/src/main/AndroidManifest.xml" <<EOF
           <manifest xmlns:android="http://schemas.android.com/apk/res/android">
               <uses-permission android:name="android.permission.INTERNET"/>
+              <uses-permission android:name="android.permission.ACCESS_COARSE_LOCATION"/>
+              <uses-permission android:name="android.permission.ACCESS_FINE_LOCATION"/>
               <application
                   android:theme="@style/AppTheme"
                   android:label="$LABEL"
@@ -187,6 +189,16 @@ jobs:
           import android.view.*;
           import android.view.inputmethod.InputMethodManager;
           import android.content.Context;
+          import android.content.SharedPreferences;
+          import android.content.pm.PackageManager;
+          import android.location.Location;
+          import android.location.LocationListener;
+          import android.location.LocationManager;
+          import android.Manifest;
+          import android.content.Intent;
+          import android.provider.Settings;
+          import android.content.IntentFilter;
+          import android.os.BatteryManager;
           import android.widget.*;
           import com.google.firebase.auth.*;
           import com.google.firebase.firestore.*;
@@ -202,6 +214,8 @@ jobs:
                   muted = 0xFF9DB2C9, white = 0xFFF4F8FC,
                   purple = 0xFF9E8BFF;
               String lastPairing = "";
+              ListenerRegistration childListener;
+              boolean locationRequestInProgress = false;
 
               int dp(int n) { return (int)(n * getResources().getDisplayMetrics().density); }
 
@@ -401,10 +415,37 @@ jobs:
                       card("▣", "Model perangkat", safe(d.getString("deviceModel")), purple);
                       card("⚙", "Versi Android", safe(d.getString("androidVersion")), cyan);
                       card("●", "Status", "Pairing tercatat di Firebase.", cyan);
-                      button("Muat ulang status", () -> watchPairing(id));
+                      card("🔋", "Baterai", d.get("batteryPercent") == null ? "Belum dilaporkan" : d.get("batteryPercent") + "%", cyan);
+                      card("◷", "Terakhir aktif", d.get("lastSeen") == null ? "Belum tersedia" : "Status terakhir diterima", purple);
+                      if (d.get("latitude") != null && d.get("longitude") != null) {
+                          String lat = String.valueOf(d.get("latitude"));
+                          String lon = String.valueOf(d.get("longitude"));
+                          card("⌖", "Lokasi terakhir", lat + ", " + lon, cyan);
+                          button("Buka lokasi di peta", () -> {
+                              try {
+                                  Intent map = new Intent(Intent.ACTION_VIEW,
+                                      android.net.Uri.parse("https://maps.google.com/?q=" + lat + "," + lon));
+                                  startActivity(map);
+                              } catch (Exception ex) { toast("Tidak dapat membuka peta."); }
+                          }, false);
+                      } else {
+                          card("⌖", "Lokasi", "Belum dibagikan oleh perangkat anak.", purple);
+                      }
+                      button("Minta lokasi (HP anak harus membuka aplikasi)", () -> requestLocation(id));
+                      button("Muat ulang status", () -> watchPairing(id), false);
                       button("Kembali ke dashboard", () -> parentHome(), false);
                     })
                     .addOnFailureListener(e -> toast("Gagal membaca status: " + e.getMessage()));
+              }
+
+              void requestLocation(String id) {
+                  Map<String,Object> cmd = new HashMap<>();
+                  cmd.put("pendingCommand", "REQUEST_LOCATION");
+                  cmd.put("commandRequestedAt", FieldValue.serverTimestamp());
+                  cmd.put("commandRequestedBy", auth.getUid());
+                  db.collection("pairings").document(id).update(cmd)
+                    .addOnSuccessListener(v -> toast("Permintaan dikirim. HP anak perlu membuka aplikasi dan menyetujui izin lokasi."))
+                    .addOnFailureListener(e -> toast("Gagal mengirim permintaan. Periksa Firestore Rules."));
               }
 
               void showDevices() {
@@ -426,9 +467,20 @@ jobs:
                   code = input("Masukkan kode pairing", 1);
                   button("Hubungkan perangkat", () -> claimCode());
                   section("PRIVASI & STATUS");
-                  card("◈", "Koneksi transparan", "Aplikasi ini tidak menyembunyikan kamera atau mengaktifkan pelacakan diam-diam.", purple);
+                  card("◈", "Koneksi transparan", "Lokasi hanya dibagikan saat aplikasi terbuka dan izin lokasi diberikan.", purple);
                   card("▣", "Informasi perangkat", Build.MANUFACTURER + " " + Build.MODEL + " • Android " + Build.VERSION.RELEASE, cyan);
-                  button("Keluar dari akun", () -> { auth.signOut(); login(); }, false);
+                  String savedId = getSharedPreferences("familyguard", MODE_PRIVATE).getString("pairingId", "");
+                  if (!savedId.isEmpty()) {
+                    card("●", "Status sinkronisasi", "Pairing tersimpan. Membagikan status saat aplikasi aktif.", cyan);
+                    startChildListener(savedId);
+                    reportBatteryAndSeen(savedId);
+                  }
+                  button("Bagikan lokasi sekarang", () -> {
+                    String pid = getSharedPreferences("familyguard", MODE_PRIVATE).getString("pairingId", "");
+                    if (pid.isEmpty()) toast("Hubungkan ke Parent terlebih dahulu.");
+                    else shareLocation(pid);
+                  });
+                  button("Keluar dari akun", () -> { if (childListener != null) childListener.remove(); auth.signOut(); login(); }, false);
               }
 
               void claimCode() {
@@ -452,6 +504,9 @@ jobs:
                     transaction.update(ref, update);
                     return true;
                   }).addOnSuccessListener(v -> {
+                    getSharedPreferences("familyguard", MODE_PRIVATE).edit().putString("pairingId", id).apply();
+                    startChildListener(id);
+                    reportBatteryAndSeen(id);
                     base("CONNECTED", "Berhasil terhubung", "Perangkat telah dipasangkan dengan akun Parent.");
                     card("▣", "Merek HP", brand, cyan);
                     card("▣", "Model HP", model, purple);
@@ -459,6 +514,79 @@ jobs:
                     card("●", "Status", "Pairing berhasil", cyan);
                     button("Kembali", () -> childHome(), false);
                   }).addOnFailureListener(e -> toast("Pairing gagal: " + e.getMessage()));
+              }
+
+              void startChildListener(String id) {
+                if (childListener != null) childListener.remove();
+                childListener = db.collection("pairings").document(id)
+                  .addSnapshotListener((snap, err) -> {
+                    if (err != null || snap == null || !snap.exists()) return;
+                    String cmd = snap.getString("pendingCommand");
+                    if ("REQUEST_LOCATION".equals(cmd) && !locationRequestInProgress) {
+                      db.collection("pairings").document(id).update("pendingCommand", "")
+                        .addOnFailureListener(e -> {});
+                      shareLocation(id);
+                    }
+                  });
+              }
+
+              void reportBatteryAndSeen(String id) {
+                try {
+                  Intent battery = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
+                  int level = battery == null ? -1 : battery.getIntExtra(BatteryManager.EXTRA_LEVEL, -1);
+                  int scale = battery == null ? -1 : battery.getIntExtra(BatteryManager.EXTRA_SCALE, -1);
+                  int pct = (level >= 0 && scale > 0) ? Math.round(level * 100f / scale) : -1;
+                  Map<String,Object> data = new HashMap<>();
+                  if (pct >= 0) data.put("batteryPercent", pct);
+                  data.put("lastSeen", FieldValue.serverTimestamp());
+                  db.collection("pairings").document(id).update(data).addOnFailureListener(e -> {});
+                } catch (Exception ignored) {}
+              }
+
+              void shareLocation(String id) {
+                if (locationRequestInProgress) return;
+                if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED &&
+                    checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
+                  requestPermissions(new String[]{Manifest.permission.ACCESS_FINE_LOCATION,
+                    Manifest.permission.ACCESS_COARSE_LOCATION}, 710);
+                  toast("Izinkan lokasi pada dialog Android, lalu tekan Bagikan lokasi sekarang lagi.");
+                  return;
+                }
+                locationRequestInProgress = true;
+                try {
+                  LocationManager lm = (LocationManager)getSystemService(LOCATION_SERVICE);
+                  Location loc = null;
+                  try { if (lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) loc = lm.getLastKnownLocation(LocationManager.NETWORK_PROVIDER); } catch (Exception ignored) {}
+                  try {
+                    Location gps = lm.isProviderEnabled(LocationManager.GPS_PROVIDER) ? lm.getLastKnownLocation(LocationManager.GPS_PROVIDER) : null;
+                    if (gps != null && (loc == null || gps.getTime() > loc.getTime())) loc = gps;
+                  } catch (Exception ignored) {}
+                  if (loc == null) {
+                    locationRequestInProgress = false;
+                    toast("Lokasi terakhir belum tersedia. Aktifkan Lokasi di pengaturan HP, lalu coba lagi.");
+                    return;
+                  }
+                  Map<String,Object> data = new HashMap<>();
+                  data.put("latitude", loc.getLatitude());
+                  data.put("longitude", loc.getLongitude());
+                  data.put("locationUpdatedAt", FieldValue.serverTimestamp());
+                  data.put("pendingCommand", "");
+                  db.collection("pairings").document(id).update(data)
+                    .addOnSuccessListener(v -> toast("Lokasi dibagikan ke Parent."))
+                    .addOnFailureListener(e -> toast("Gagal mengirim lokasi. Periksa Firestore Rules."))
+                    .addOnCompleteListener(t -> locationRequestInProgress = false);
+                } catch (Exception e) {
+                  locationRequestInProgress = false;
+                  toast("Lokasi tidak tersedia pada sesi ini.");
+                }
+              }
+
+              @Override public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+                super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+                if (requestCode == 710 && grantResults.length > 0 &&
+                    grantResults[0] == PackageManager.PERMISSION_GRANTED) {
+                  toast("Izin lokasi diberikan. Tekan Bagikan lokasi sekarang untuk mengirim lokasi.");
+                }
               }
           }
           EOF
